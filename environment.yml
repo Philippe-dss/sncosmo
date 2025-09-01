@@ -1,0 +1,14 @@
+name: for_sncosmo
+dependencies:
+  - python==3.12
+  - pip
+  - numpy
+  - matplotlib
+  - scipy
+  - astropy
+  - pytest
+  - tqdm
+  - pandas
+  - extinction
+  - cython
+  

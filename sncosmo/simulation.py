@@ -8,6 +8,8 @@ from astropy.cosmology import FlatLambdaCDM
 from astropy.table import Table
 from numpy import random
 from scipy.interpolate import InterpolatedUnivariateSpline as Spline1d
+from astropy.coordinates import SkyCoord, SkyOffsetFrame
+from astropy import units as u
 
 from .utils import alias_map
 
@@ -111,15 +113,96 @@ OBSERVATIONS_ALIASES = OrderedDict([
     ('zp', set(['zp', 'zpt', 'zeropoint', 'zero_point'])),
     ('zpsys', set(['zpsys', 'zpmagsys', 'magsys'])),
     ('gain', set(['gain'])),
-    ('skynoise', set(['skynoise']))
+    ('skynoise', set(['skynoise'])),
+    #('RA_list', set(['ra_list', 'Ra_list', 'RA', 'ra'])),
+    #('DEC_list', set(['dec_list', 'Dec_list', 'DEC', 'dec'])),
 ])
 
 OBSERVATIONS_REQUIRED_ALIASES = ('time', 'band', 'zp', 'zpsys', 'gain',
                                  'skynoise')
 
+def is_in_footprint(
+        self,
+        obs_loc:SkyCoord,
+        obj_loc:SkyCoord,
+    ):
+    """
+    Returns a boolean value:
+    - if the location of the object, obj_loc,
+        is in the observation footprint, obj_loc, return True
+    - else, return False
+    """
+###################################################################
+    # This will be something astropy can do, surely!
+
+    # For now, assume that the observation is made if the
+    # object is within a 1.51 deg x 1.51 deg square around the observation
+    # NOTE: The idea is correct *BUT* this doesn't work in these coordinates as you'd intend
+    # (e.g., at the pole...).
+    # You need an astropy transformation
+    offset_frame = SkyOffsetFrame(origin=obs_loc)
+    
+    #print(obj_loc.ra.deg, obj_loc.dec.deg)
+    obj_loc_offset = obj_loc.transform_to(offset_frame)
+    #print(obj_loc_offset)
+    # Check if the object is within the 1.51 deg x 1.51 deg square
+
+    return (abs(obj_loc_offset.lon.deg) < self.fov_deg) and (abs(obj_loc_offset.lat.deg) < self.fov_deg)
+#
+
+def is_in_footprint2(
+        obs_loc:SkyCoord,
+        obj_loc:SkyCoord,
+        fov_deg = 1.51,# In degrees
+):
+    """
+    Determines if the observed object is within the footprint of the observation.
+    For now, the footprint is assumed circular (which sort of mimicks LSST),
+    with a default value of 1.51 deg.
+    
+    """
+    fov_rad = fov_deg * np.pi / 180.
+    obs_ra = obs_loc.ra.rad[:, np.newaxis]  # Shape: (n_obs, 1)
+    obs_dec = obs_loc.dec.rad[:, np.newaxis]  # Shape: (n_obs, 1)
+    
+    obs_x = np.cos(obs_dec) * np.cos(obs_ra)
+    obs_y = np.cos(obs_dec) * np.sin(obs_ra)
+    obs_z = np.sin(obs_dec)
+    
+    # Convert targets to 3D unit vectors
+    # Handle both single coordinate and array of coordinates
+    if obj_loc.isscalar:
+        target_ra = np.array([[obj_loc.ra.rad]])  # Shape: (1, 1)
+        target_dec = np.array([[obj_loc.dec.rad]])  # Shape: (1, 1)
+    else:
+        target_ra = obj_loc.ra.rad[np.newaxis, :]  # Shape: (1, n_targets)
+        target_dec = obj_loc.dec.rad[np.newaxis, :]  # Shape: (1, n_targets)
+    
+    target_x = np.cos(target_dec) * np.cos(target_ra)
+    target_y = np.cos(target_dec) * np.sin(target_ra)
+    target_z = np.sin(target_dec)
+    
+    # Calculate dot products (cosine of separation angle)
+    dot_product = obs_x * target_x + obs_y * target_y + obs_z * target_z
+    
+    # Clamp to avoid numerical issues with arccos
+    dot_product = np.clip(dot_product, -1.0, 1.0)
+    
+    # Total angular separation
+    total_separation_rad = np.arccos(dot_product)
+    in_footprint = np.abs(total_separation_rad) < fov_rad
+    
+    # If we have a single target, return a 1D array for easier indexing
+    if obj_loc.isscalar:
+        return in_footprint.flatten()
+    else:
+        return in_footprint
+#Is_in_footprint2 = np.vectorize(is_in_footprint2)
 
 def realize_lcs(observations, model, params, thresh=None,
-                trim_observations=False, scatter=True):
+                trim_observations=False, scatter=True,# RA_list=None, Dec_list=None
+                pointings_provided=False,
+                ):
     """Realize data for a set of SNe given a set of observations.
 
     Parameters
@@ -144,7 +227,10 @@ def realize_lcs(observations, model, params, thresh=None,
         standard deviation equal to the ``fluxerror`` of the observation to
         the bandflux value of the observation calculated from model. Default
         is True.
-
+    pointing_provided : bool, optional
+        If True, the ``ra_list`` and ``dec_list`` in the observational file are read.
+        Only observations which are within the footprint of the observatory
+        are kept. 
     Returns
     -------
     sne : list of `~astropy.table.Table`
@@ -191,13 +277,26 @@ def realize_lcs(observations, model, params, thresh=None,
     for p in params:
         model.set(**p)
 
-        # Select times for output that fall within tmin amd tmax of the model
+        # Select times for output that fall within tmin and tmax of the model
         if trim_observations:
             mask = ((observations[colname['time']] > model.mintime()) &
                     (observations[colname['time']] < model.maxtime()))
-            snobs = observations[mask]
+            snobs_time_filtered = observations[mask]
         else:
-            snobs = observations
+            snobs_time_filtered = observations
+        
+        # Apply pointing-based filtering if requested
+        if pointings_provided:
+            ra = model.get('ra')
+            dec = model.get('dec')
+            obj_sky_coord = SkyCoord(ra=ra, dec=dec, unit='deg')
+            obs_sky_coord = SkyCoord(ra=snobs_time_filtered['fieldRA'], 
+                                   dec=snobs_time_filtered['fieldDec'], unit='deg')
+            #print(obs_sky_coord)
+            mask_footprint = is_in_footprint2(obs_sky_coord, obj_sky_coord)
+            snobs = snobs_time_filtered[mask_footprint]
+        else:
+            snobs = snobs_time_filtered
 
         # explicitly detect no observations and add an empty table
         if len(snobs) == 0:

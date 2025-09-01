@@ -832,6 +832,12 @@ def load_salt3model(relpath, name=None, version=None):
     return SALT3Source(modeldir=abspath, name=name, version=version)
 
 
+def load_salt3model_with_pointings(relpath, name=None, version=None):
+    from .models import SALT3_with_pointingsSource
+    abspath = DATADIR.abspath(relpath, isdir=True)
+    return SALT3_with_pointingsSource(modeldir=abspath, name=name, version=version)
+
+
 def load_2011fe(relpath, name=None, version=None):
 
     # filter warnings about RADESYS keyword in files
@@ -1019,6 +1025,15 @@ meta = {'type': 'SN Ia',
         'note': """See Kenworthy et al. 2021, ApJ, 923, 265K.
 Revised with Fragilistic calibration (Brout et al., 2022)"""}
 _SOURCES.register_loader('salt3', load_salt3model,
+                         args=('models/salt3/salt3-f22',), version='2.0',
+                         meta=meta)
+
+# SALT3 with pointings
+meta = {'type': 'SN Ia',
+        'subclass': '`~sncosmo.SALT3_with_pointingsSource`',
+        'url': 'https://salt3.readthedocs.io/en/latest/',
+        'note': """SALT3 model extended with RA/Dec pointing parameters"""}
+_SOURCES.register_loader('salt3_with_pointings', load_salt3model_with_pointings,
                          args=('models/salt3/salt3-f22',), version='2.0',
                          meta=meta)
 
